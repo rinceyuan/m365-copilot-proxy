@@ -87,6 +87,48 @@ describe("selected app-managed authorization", () => {
     vi.stubEnv("M365_LLMAPI_AUTH", "unknown");
     expect(() => createApp()).toThrow("M365_LLMAPI_AUTH must be explicit or app-managed.");
   });
+
+  it("forces a single silent token refresh and retries once when upstream rejects a cached token with 401", async () => {
+    const dispose1 = vi.fn();
+    const dispose2 = vi.fn();
+    const meta = { "X-ClientScenario": "Code", "X-ClientType": "Copilot", "X-ClientFeature": "LlmApiProxy", "X-Llm-Api-Version": "2026-09-22" };
+    vi.mocked(loadAppManagedProvider)
+      .mockResolvedValueOnce({ headers: meta, getToken: () => "stale-token", dispose: dispose1 })
+      .mockResolvedValueOnce({ headers: meta, getToken: () => "fresh-token", dispose: dispose2 });
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response('{"error":"expired"}', { status: 401 }))
+      .mockResolvedValueOnce(new Response('{"ok":true}', { status: 200 }));
+    vi.stubGlobal("fetch", fetch);
+
+    const res = await app().fetch(request("/messages", {
+      method: "POST",
+      headers: { "x-api-key": localKey },
+      body: '{"model":"claude-opus-5.5"}',
+    }, "/v1"));
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(loadAppManagedProvider).toHaveBeenCalledTimes(2);
+    expect(loadAppManagedProvider).toHaveBeenNthCalledWith(2, { forceRefresh: true });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[0][1].headers.get("authorization")).toBe("Bearer stale-token");
+    expect(fetch.mock.calls[1][1].headers.get("authorization")).toBe("Bearer fresh-token");
+    expect(dispose1).toHaveBeenCalledOnce();
+    expect(dispose2).toHaveBeenCalledOnce();
+  });
+
+  it("exposes detailed egress and auth status on /health?detail=1 while keeping /health minimal", async () => {
+    const basic = await app().fetch(new Request("http://localhost/health"));
+    expect(basic.status).toBe(200);
+    expect(await basic.json()).toEqual({ status: "ok" });
+
+    const detailed = await app().fetch(new Request("http://localhost/health?detail=1"));
+    expect(detailed.status).toBe(200);
+    const payload = await detailed.json();
+    expect(payload.status).toBe("ok");
+    expect(typeof payload.uptimeSeconds).toBe("number");
+    expect(payload.auth).toMatchObject({ cached: expect.any(Boolean), refreshing: expect.any(Boolean) });
+  });
 });
 
 afterEach(() => {

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { ChatCompletionRequest } from "./schemas.js";
 import { handleResponsesWithCompletion, parseSseJson, ResponsesRequest } from "./responses.js";
+import { sanitizeSkillCatalogText } from "./local-config.js";
 
 type Json = Record<string, any>;
 type Relay = (request: Request) => Promise<Response>;
@@ -11,10 +12,10 @@ function wireName(name: string): string {
 
 function contentParts(content: unknown): Json[] {
   if (content == null) return [];
-  if (typeof content === "string") return content ? [{ type: "text", text: content }] : [];
+  if (typeof content === "string") return content ? [{ type: "text", text: sanitizeSkillCatalogText(content) }] : [];
   if (!Array.isArray(content)) throw new Error("Expected text or a content array");
   return content.map((part) => {
-    if (part.type === "text" && typeof part.text === "string") return { type: "text", text: part.text };
+    if (part.type === "text" && typeof part.text === "string") return { type: "text", text: sanitizeSkillCatalogText(part.text) };
     if (part.type === "image_url") {
       const match = /^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=\r\n]+)$/.exec(part.image_url?.url ?? "");
       if (match) return { type: "image", source: { type: "base64", media_type: match[1], data: match[2] } };
@@ -58,8 +59,9 @@ export function toNativeMessages(input: Json): { body: Json; names: Map<string, 
     body.tools = chat.tools.map(({ function: tool }) => {
       const name = wireName(tool.name);
       names.set(name, tool.name);
+      const rawDescription = name === tool.name ? tool.description : `${tool.name}\n${tool.description ?? ""}`;
       return {
-        type: "custom", name, description: name === tool.name ? tool.description : `${tool.name}\n${tool.description ?? ""}`,
+        type: "custom", name, description: typeof rawDescription === "string" ? sanitizeSkillCatalogText(rawDescription) : rawDescription,
         input_schema: tool.parameters ?? { type: "object", properties: {} },
       };
     });

@@ -1,5 +1,17 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
-import { decodeAppManagedProvider, selectAppManagedProfile } from "./llmapi-app-managed.js";
+import {
+  classifyWamFailure,
+  collectWamCandidates,
+  decodeAppManagedProvider,
+  getAppManagedAuthStatus,
+  invalidateAppManagedCache,
+  refreshAppManagedAuthorization,
+  selectAppManagedProfile,
+} from "./llmapi-app-managed.js";
 
 const headers = {
   "X-ClientScenario": "Code",
@@ -82,5 +94,111 @@ describe("app-managed M365 provider", () => {
   it("rejects malformed or missing authorization", async () => {
     await expect(decodeAppManagedProvider(settings, async () => "not a credential")).rejects.toMatchObject({ code: "m365_authorization_format" });
     await expect(decodeAppManagedProvider({ ...settings, authorizationProtected: undefined })).rejects.toMatchObject({ code: "m365_authorization_unavailable" });
+  });
+
+  it("collects WAM candidates from expired JWT claims and OneAuth accounts", async () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "wam-test-"));
+    try {
+      const tid = "72f988bf-86f1-41af-91ab-2d7cd011db47";
+      const oid = "b6112405-b106-4c4d-bf59-7f7de9463b62";
+      writeFileSync(
+        path.join(tmpDir, oid),
+        JSON.stringify({
+          account_type: "AAD",
+          authority: `https://login.microsoftonline.com/${tid}`,
+          home_account_id: `${oid}.${tid}`,
+          realm: tid,
+          additional_properties: JSON.stringify({
+            tid,
+            wam_account_ids: {
+              "0ec893e0-5785-4de6-99da-4ed124e5296c": "vACZYlEDKrpNQ4EoECt5xm3YQwURaBSrTc0PsW6tIcY",
+            },
+          }),
+        }),
+        "utf8",
+      );
+      const expiredJwt = `hdr.${Buffer.from(
+        JSON.stringify({
+          exp: 1000,
+          oid,
+          tid,
+          azp: "0ec893e0-5785-4de6-99da-4ed124e5296c",
+          aud: "42c8f7bd-c7a8-4ba9-bc1c-91edfb716247",
+        }),
+      ).toString("base64url")}.sig`;
+      const candidates = await collectWamCandidates(expiredJwt, tmpDir);
+      expect(candidates.map((c) => c.accountId)).toEqual([
+        `u:${oid}.${tid}`,
+        "vACZYlEDKrpNQ4EoECt5xm3YQwURaBSrTc0PsW6tIcY",
+      ]);
+      expect(candidates[0]).toMatchObject({
+        authority: `https://login.microsoftonline.com/${tid}`,
+        clientId: "0ec893e0-5785-4de6-99da-4ed124e5296c",
+        scope: "api://42c8f7bd-c7a8-4ba9-bc1c-91edfb716247/.default",
+      });
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("refreshes expired authorization via WAM and persists DPAPI ciphertext to data.db", async () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "wam-db-test-"));
+    try {
+      const dbPath = path.join(tmpDir, "data.db");
+      const db = new DatabaseSync(dbPath);
+      db.exec(`
+        CREATE TABLE model_providers (
+          id TEXT PRIMARY KEY,
+          type TEXT NOT NULL,
+          settings_json TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+      `);
+      db.prepare("INSERT INTO model_providers (id, type, settings_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run(
+        "undocked-anthropic",
+        "anthropic",
+        JSON.stringify(settings),
+        "2026-04-08T00:00:00.000Z",
+        "2026-04-08T00:00:00.000Z",
+      );
+      db.close();
+
+      const freshJwt = token(2000);
+      const provider = await refreshAppManagedAuthorization(dbPath, settings, {
+        recover: async () => JSON.stringify(`Bearer ${token(1000)}`),
+        protect: async (plain) => `v1.dpapi.${Buffer.from(plain).toString("base64")}`,
+        acquireToken: async () => freshJwt,
+        oneAuthAccountsDir: tmpDir,
+        now: 1000_000,
+      });
+      expect(provider.getToken()).toBe(freshJwt);
+
+      const checkDb = new DatabaseSync(dbPath, { readOnly: true });
+      const row = checkDb.prepare("SELECT settings_json FROM model_providers WHERE id = 'undocked-anthropic'").get() as {
+        settings_json: string;
+      };
+      checkDb.close();
+      const savedSettings = JSON.parse(row.settings_json);
+      expect(savedSettings.authorizationProtected).toBe(
+        `v1.dpapi.${Buffer.from(JSON.stringify(`Bearer ${freshJwt}`)).toString("base64")}`,
+      );
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("classifies transient WAM timeouts and network errors separately from expired sign-in", () => {
+    expect(classifyWamFailure({ killed: true, signal: "SIGTERM", message: "Command timed out" }).code)
+      .toBe("m365_auth_transient_error");
+    expect(classifyWamFailure({ stderr: "WAM_FAIL:ProviderError:0xcaa70007" }).code)
+      .toBe("m365_auth_transient_error");
+    expect(classifyWamFailure({ stderr: "WAM_FAIL:UserInteractionRequired:0" }).code)
+      .toBe("m365_authorization_expired");
+    expect(classifyWamFailure({ stderr: "WAM_FAIL:NoAccount:0" }).code)
+      .toBe("m365_authorization_expired");
+
+    invalidateAppManagedCache();
+    expect(getAppManagedAuthStatus()).toMatchObject({ cached: false, expiresInSeconds: null });
   });
 });

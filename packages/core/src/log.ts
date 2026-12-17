@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 
@@ -7,6 +7,12 @@ const CONFIG_DIR = join(homedir(), ".config", "opencode-m365");
 // is taken as is), so a bench sweep can point each proxy straight into its archive.
 const LOG_FILE = resolve(CONFIG_DIR, process.env.M365_LOG_FILE || "debug.log");
 const LOG_DIR = dirname(LOG_FILE);
+const DEFAULT_MAX_LOG_BYTES = 5 * 1024 * 1024;
+const MAX_LOG_BYTES = process.env.M365_LOG_MAX_BYTES !== undefined
+  ? Number(process.env.M365_LOG_MAX_BYTES)
+  : DEFAULT_MAX_LOG_BYTES;
+const ROTATE_CHECK_INTERVAL = 50;
+let writesSinceRotateCheck = ROTATE_CHECK_INTERVAL;
 /** Where M365_DUMP_FRAMES=1 writes one `<requestId>.ndjson` per turn. */
 export const FRAME_DIR = resolve(CONFIG_DIR, process.env.M365_FRAME_DIR || "frames");
 
@@ -25,6 +31,20 @@ function timestamp(): string {
   return new Date().toISOString();
 }
 
+function maybeRotateLog() {
+  if (!Number.isFinite(MAX_LOG_BYTES) || MAX_LOG_BYTES <= 0) return;
+  writesSinceRotateCheck++;
+  if (writesSinceRotateCheck < ROTATE_CHECK_INTERVAL) return;
+  writesSinceRotateCheck = 0;
+  try {
+    if (statSync(LOG_FILE).size >= MAX_LOG_BYTES) {
+      renameSync(LOG_FILE, `${LOG_FILE}.previous`);
+    }
+  } catch {
+    // best effort (file may not exist yet or be briefly locked)
+  }
+}
+
 function write(level: string, component: string, ...args: unknown[]) {
   if (!enabled) return;
   const msg = args
@@ -34,6 +54,7 @@ function write(level: string, component: string, ...args: unknown[]) {
   if (stdoutEnabled) process.stdout.write(line);
   try {
     mkdirSync(LOG_DIR, { recursive: true });
+    maybeRotateLog();
     appendFileSync(LOG_FILE, line);
   } catch {
     // best effort

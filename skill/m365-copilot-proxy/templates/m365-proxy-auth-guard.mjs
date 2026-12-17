@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 
 const COOLDOWN_MS = 60 * 60 * 1000;
 const phases = new Set([
-  "healthy", "expired", "unavailable", "client-key-unavailable",
+  "healthy", "expired", "transient-network-error", "unavailable", "client-key-unavailable",
   "client-rejected", "upstream-unavailable", "invalid-model-response",
   "opening-app", "app-open-failed", "awaiting-sign-in",
 ]);
@@ -35,6 +35,7 @@ export async function probeAuthorization({ keyFile, fetchImpl = fetch }) {
       return "invalid-model-response";
     }
     if (response.status === 200 && Array.isArray(data?.data) && data.data.length > 0) return "healthy";
+    if (response.status === 503 && data?.error?.code === "m365_auth_transient_error") return "transient-network-error";
     if (response.status === 503 && data?.error?.code === "m365_authorization_expired") return "expired";
     return "upstream-unavailable";
   } catch {

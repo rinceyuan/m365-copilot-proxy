@@ -1,3 +1,7 @@
-import { HEALTH_PAYLOAD } from "@m365-copilot/proxy-lib";
+import { buildHealthPayload } from "@m365-copilot/proxy-lib";
 
-export default defineEventHandler(() => HEALTH_PAYLOAD);
+export default defineEventHandler((event) => {
+  const query = getQuery(event);
+  const detailed = query.detail === "1" || query.verbose === "1";
+  return buildHealthPayload(detailed);
+});

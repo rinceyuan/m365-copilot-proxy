@@ -2,8 +2,9 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import { Buffer } from "node:buffer";
 import { readFile } from "node:fs/promises";
 import { createLogger, fileLoggingEnabled } from "@m365-copilot/core";
-import { AppManagedAuthError, loadAppManagedProvider } from "./llmapi-app-managed.js";
+import { AppManagedAuthError, invalidateAppManagedCache, loadAppManagedProvider } from "./llmapi-app-managed.js";
 import { handleNativeCompatibility } from "./llmapi-compat.js";
+import { sanitizeRawJsonSkillDescriptions } from "./local-config.js";
 
 const UPSTREAM = "https://loki.delve.office.com/api/v1/llmapi";
 const API_VERSION = "2026-09-22";
@@ -58,9 +59,13 @@ function error(status: number, code: string, message: string): Response {
   });
 }
 
+const FORCED_403_REFRESH_COOLDOWN_MS = 30_000;
+let lastForced403RefreshAt = 0;
+
 export async function handleSelectedLlmApiRequest(req: Request): Promise<Response> {
   const pathname = new URL(req.url).pathname;
-  if (!pathname.startsWith("/v1/") || !ROUTES.has(`/llmapi${pathname}`)) {
+  const route = pathname.startsWith("/v1/") ? ROUTES.get(`/llmapi${pathname}`) : undefined;
+  if (!route) {
     return error(404, "not_found", "Unknown LLMAPI route.");
   }
   if (getLlmApiAuthMode() === "explicit") {
@@ -84,14 +89,18 @@ export async function handleSelectedLlmApiRequest(req: Request): Promise<Respons
     if (expectedBytes.length !== suppliedBytes.length || !timingSafeEqual(expectedBytes, suppliedBytes)) {
       return error(401, "llmapi_local_auth_required", "Supply the local proxy client key.");
     }
-    const provider = await loadAppManagedProvider();
-    try {
-      if (req.method === "POST" && ["/v1/chat/completions", "/v1/responses"].includes(pathname)) {
-        if (req.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
-          return error(415, "unsupported_media_type", "LLMAPI inference requires application/json.");
-        }
-        const bytes = await readLimitedBody(req, 5 * MIB);
-        if (!bytes) return error(413, "body_too_large", "Request exceeds the LLMAPI route body limit.");
+
+    let bufferedBytes: Uint8Array | undefined;
+    let parsedCompatBody: Record<string, unknown> | undefined;
+    const isCompatRoute = req.method === "POST" && ["/v1/chat/completions", "/v1/responses"].includes(pathname);
+    if (req.method === "POST" && route.method === "POST") {
+      if (req.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
+        return error(415, "unsupported_media_type", "LLMAPI inference requires application/json.");
+      }
+      const bytes = await readLimitedBody(req, route.limit);
+      if (!bytes) return error(413, "body_too_large", "Request exceeds the LLMAPI route body limit.");
+      bufferedBytes = bytes;
+      if (isCompatRoute) {
         let body: Record<string, unknown>;
         try {
           body = JSON.parse(new TextDecoder().decode(bytes));
@@ -100,15 +109,63 @@ export async function handleSelectedLlmApiRequest(req: Request): Promise<Respons
           return error(400, "invalid_body", "Request body must be a JSON object.");
         }
         if (typeof body.model === "string" && body.model.startsWith("claude-")) {
-          return await handleNativeCompatibility(req, body, (native) =>
-            handleLlmApiRequest(native, { token: provider.getToken(), clientMetadata: provider.headers }));
+          parsedCompatBody = body;
         }
-        req = new Request(req.url, { method: req.method, headers: req.headers, body: bytes, signal: req.signal });
       }
-      return await handleLlmApiRequest(req, { token: provider.getToken(), clientMetadata: provider.headers });
+    }
+
+    const buildAttemptRequest = () => (
+      bufferedBytes !== undefined
+        ? new Request(req.url, { method: req.method, headers: req.headers, body: bufferedBytes, signal: req.signal })
+        : req
+    );
+
+    const dispatch = async (provider: Awaited<ReturnType<typeof loadAppManagedProvider>>) => {
+      if (parsedCompatBody) {
+        return await handleNativeCompatibility(buildAttemptRequest(), parsedCompatBody, (native) =>
+          handleLlmApiRequest(native, { token: provider.getToken(), clientMetadata: provider.headers }));
+      }
+      return await handleLlmApiRequest(buildAttemptRequest(), { token: provider.getToken(), clientMetadata: provider.headers });
+    };
+
+    const provider = await loadAppManagedProvider();
+    let initialToken = "";
+    let response: Response;
+    try {
+      initialToken = provider.getToken();
+      response = await dispatch(provider);
     } finally {
       provider.dispose();
     }
+
+    // After a network switch or token revocation, a cached token can be rejected with 401/403 before local expiry.
+    const shouldTryRefresh =
+      !req.signal.aborted &&
+      (response.status === 401 ||
+        (response.status === 403 && Date.now() - lastForced403RefreshAt >= FORCED_403_REFRESH_COOLDOWN_MS));
+    if (shouldTryRefresh) {
+      if (response.status === 403) lastForced403RefreshAt = Date.now();
+      try {
+        invalidateAppManagedCache();
+        const refreshed = await loadAppManagedProvider({ forceRefresh: true });
+        try {
+          const nextToken = refreshed.getToken();
+          if (nextToken && nextToken !== initialToken) {
+            createLogger("llmapi").info("auth_refresh_retry", {
+              route: pathname,
+              previous_status: response.status,
+            });
+            await response.body?.cancel().catch(() => {});
+            return await dispatch(refreshed);
+          }
+        } finally {
+          refreshed.dispose();
+        }
+      } catch {
+        // Keep original upstream response if silent refresh cannot obtain a new token.
+      }
+    }
+    return response;
   } catch (err) {
     return err instanceof AppManagedAuthError
       ? error(503, err.code, err.message)
@@ -266,6 +323,7 @@ export async function handleLlmApiRequest(req: Request, options: LlmApiOptions =
     if (value) headers.set(name, value);
   }
 
+  const startedAt = Date.now();
   try {
     let body: Uint8Array | undefined;
     if (route.method === "POST") {
@@ -275,16 +333,18 @@ export async function handleLlmApiRequest(req: Request, options: LlmApiOptions =
       }
       const bytes = await readLimitedBody(req, route.limit);
       if (!bytes) return error(413, "body_too_large", "Request exceeds the LLMAPI route body limit.");
+      const rawText = new TextDecoder().decode(bytes);
+      const sanitizedText = sanitizeRawJsonSkillDescriptions(rawText);
       let parsed: Record<string, unknown>;
       try {
-        parsed = JSON.parse(new TextDecoder().decode(bytes));
+        parsed = JSON.parse(sanitizedText);
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
       } catch {
         return error(400, "invalid_body", "Request body must be a JSON object.");
       }
       const model = typeof parsed.model === "string" ? upstreamModelId(parsed.model) : undefined;
-      body = model !== undefined && model !== parsed.model
-        ? new TextEncoder().encode(JSON.stringify({ ...parsed, model }))
+      body = (model !== undefined && model !== parsed.model) || sanitizedText !== rawText
+        ? new TextEncoder().encode(JSON.stringify(model !== undefined && model !== parsed.model ? { ...parsed, model } : parsed))
         : bytes;
       headers.set("Content-Type", "application/json");
     }
@@ -309,7 +369,20 @@ export async function handleLlmApiRequest(req: Request, options: LlmApiOptions =
       status: upstream.status,
       headers: responseHeaders,
     });
-  } catch {
+  } catch (err) {
+    if (fileLoggingEnabled()) {
+      const e = err as { code?: unknown; cause?: { code?: unknown; message?: unknown }; message?: unknown } | undefined;
+      const egressStatus = (globalThis as { __m365EgressStatus?: () => { mode?: string } }).__m365EgressStatus?.();
+      createLogger("llmapi").error("native_upstream_error", {
+        request_id: requestId,
+        route: route.path,
+        aborted: req.signal.aborted,
+        code: typeof e?.code === "string" ? e.code : undefined,
+        cause_code: typeof e?.cause?.code === "string" ? e.cause.code : undefined,
+        egress_mode: egressStatus?.mode,
+        duration_ms: Date.now() - startedAt,
+      });
+    }
     return req.signal.aborted
       ? error(499, "request_cancelled", "The client cancelled the LLMAPI request.")
       : error(502, "llmapi_upstream_error", "The LLMAPI connection failed.");

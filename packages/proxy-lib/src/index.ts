@@ -3,10 +3,12 @@ import { ChatCompletionRequest } from "./schemas.js";
 import { SessionPool, handleChatCompletion } from "./handler.js";
 import { ResponsesRequest, handleResponses } from "./responses.js";
 import { getProxyBackend, getLlmApiAuthMode, handleLlmApiRequest, handleSelectedLlmApiRequest } from "./llmapi.js";
+import { getAppManagedAuthStatus } from "./llmapi-app-managed.js";
 
 export { SessionPool, handleChatCompletion } from "./handler.js";
 export { ResponsesRequest, handleResponses } from "./responses.js";
 export { getProxyBackend, getLlmApiAuthMode, handleLlmApiRequest, handleSelectedLlmApiRequest, type LlmApiOptions } from "./llmapi.js";
+export { getAppManagedAuthStatus, invalidateAppManagedCache } from "./llmapi-app-managed.js";
 export { ChatCompletionRequest, ChatMessage, ToolCall, ToolDefinition } from "./schemas.js";
 
 // Re-export tool utilities from core
@@ -26,6 +28,20 @@ export {
 
 /** Static body for `GET /health`. */
 export const HEALTH_PAYLOAD = { status: "ok" } as const;
+
+const startedAtMs = Date.now();
+
+/** Build `GET /health` payload; when `detailed` is true, include egress and auth cache status without secrets. */
+export function buildHealthPayload(detailed = false) {
+  if (!detailed) return HEALTH_PAYLOAD;
+  const egressFn = (globalThis as { __m365EgressStatus?: () => Record<string, unknown> }).__m365EgressStatus;
+  return {
+    status: "ok" as const,
+    uptimeSeconds: Math.floor((Date.now() - startedAtMs) / 1000),
+    egress: typeof egressFn === "function" ? egressFn() : null,
+    auth: getAppManagedAuthStatus(),
+  };
+}
 
 // Window/output hints surfaced to harnesses on /v1/models so they can size
 // context packing and output expectations. These are ADVERTISED hints only — M365
@@ -114,7 +130,8 @@ export function createApp(sessionOptions: ModelSessionOptions = {}): FetchApp {
     }
 
     if (method === "GET" && pathname === "/health") {
-      return withCors(json(200, HEALTH_PAYLOAD));
+      const detailed = searchParams.get("detail") === "1" || searchParams.get("verbose") === "1";
+      return withCors(json(200, buildHealthPayload(detailed)));
     }
 
     if (backend === "llmapi" && pathname.startsWith("/v1/")) {

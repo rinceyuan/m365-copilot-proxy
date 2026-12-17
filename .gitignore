@@ -7,6 +7,7 @@ msal-cache.json
 secrets.json
 *.har
 .env
+m365-proxy.local.json
 result
 result-*
 debug.log
