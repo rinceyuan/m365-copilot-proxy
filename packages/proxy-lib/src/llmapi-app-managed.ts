@@ -28,6 +28,7 @@ export interface AppManagedProvider {
   headers: Record<string, string>;
   getToken(): string;
   dispose(): void;
+  fromCache?: boolean;
 }
 
 export function selectAppManagedProfile(profiles: string[], selected?: string): string {
@@ -360,8 +361,18 @@ async function acquireWamToken(candidates: WamCandidate[]): Promise<string> {
 const PRE_REFRESH_WINDOW_MS = 5 * 60_000;
 const EXPIRY_BUFFER_MS = 60_000;
 
-let inFlightRefresh: Promise<AppManagedProvider> | undefined;
+let inFlightRefresh: Promise<{ headers: Record<string, string>; token: string }> | undefined;
 let cachedWamSession: { headers: Record<string, string>; token: string; expiresAtMs: number; dbPath?: string } | undefined;
+
+function createProviderHandle(headers: Record<string, string>, initialToken: string, fromCache: boolean): AppManagedProvider {
+  let token = initialToken;
+  return {
+    headers: { ...headers },
+    getToken: () => token,
+    dispose: () => { token = ""; },
+    fromCache,
+  };
+}
 
 export function invalidateAppManagedCache(): void {
   cachedWamSession = undefined;
@@ -480,14 +491,28 @@ async function readProfileSettings(): Promise<{ dbPath: string; settings: Record
   return { dbPath, settings };
 }
 
-function startSingleflightRefresh(dbPath: string, settings: Record<string, unknown>): Promise<AppManagedProvider> {
+async function startSingleflightRefresh(
+  dbPath: string,
+  settings: Record<string, unknown>,
+  refreshImpl: typeof refreshAppManagedAuthorization = refreshAppManagedAuthorization,
+): Promise<AppManagedProvider> {
   if (!inFlightRefresh) {
-    inFlightRefresh = refreshAppManagedAuthorization(dbPath, settings).finally(() => {
-      inFlightRefresh = undefined;
-    });
+    inFlightRefresh = refreshImpl(dbPath, settings)
+      .then((provider) => {
+        const snapshot = { headers: { ...provider.headers }, token: provider.getToken() };
+        provider.dispose();
+        return snapshot;
+      })
+      .finally(() => {
+        inFlightRefresh = undefined;
+      });
   }
-  return inFlightRefresh;
+  const snapshot = await inFlightRefresh;
+  return createProviderHandle(snapshot.headers, snapshot.token, false);
 }
+
+/** Internal export for unit-testing concurrent singleflight caller isolation. */
+export const _startSingleflightRefreshForTest = startSingleflightRefresh;
 
 export async function loadAppManagedProvider(options: LoadAppManagedProviderOptions = {}): Promise<AppManagedProvider> {
   if (process.platform !== "win32" || !process.env.LOCALAPPDATA) {
@@ -502,12 +527,7 @@ export async function loadAppManagedProvider(options: LoadAppManagedProviderOpti
         .then((p) => p.dispose())
         .catch(() => {});
     }
-    let token = cachedWamSession.token;
-    return {
-      headers: { ...cachedWamSession.headers },
-      getToken: () => token,
-      dispose: () => { token = ""; },
-    };
+    return createProviderHandle(cachedWamSession.headers, cachedWamSession.token, true);
   }
   const { dbPath, settings } = await readProfileSettings();
   if (options.forceRefresh) {
@@ -528,6 +548,7 @@ export async function loadAppManagedProvider(options: LoadAppManagedProviderOpti
         };
       }
     } catch {}
+    provider.fromCache = true;
     return provider;
   } catch (error) {
     if (

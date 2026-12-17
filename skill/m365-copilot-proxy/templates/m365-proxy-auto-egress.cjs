@@ -41,6 +41,7 @@ const LOCAL_PROBE_TIMEOUT_MS = Number(process.env.M365_LOCAL_PROBE_TIMEOUT_MS ||
 const ROUTER_PROBE_TIMEOUT_MS = Number(process.env.M365_ROUTER_PROBE_TIMEOUT_MS || "500");
 const CACHE_TTL_MS = Number(process.env.M365_EGRESS_CACHE_TTL_MS || "10000");
 const NETWORK_POLL_MS = Number(process.env.M365_NETWORK_POLL_MS || "2000");
+const PROXY_PENALTY_MS = Number(process.env.M365_PROXY_PENALTY_MS || "30000");
 const ROUTER_HYSTERESIS_FAILURES = 2;
 
 const CONNECT_TIMEOUT_MS = Number(process.env.M365_CONNECT_TIMEOUT_MS || "4000");
@@ -83,8 +84,13 @@ let lastMode = null;
 let lastModeSwitchAt = null;
 let routerFailStreak = 0;
 let inFlightResolve = null;
+let resolveSeq = 0;
+let latestCommittedSeq = 0;
+const proxyPenaltyUntil = { local: 0, router: 0 };
 
 let currentFingerprint = "";
+let currentOnHomeSubnet = false;
+let lastIfacesReadAt = 0;
 let networkGeneration = 0;
 let lastNetworkChangeAt = null;
 let modeSwitchCount = 0;
@@ -99,6 +105,8 @@ function logMsg(msg) {
 function baseAgentOptions() {
   return {
     connect: { timeout: CONNECT_TIMEOUT_MS },
+    proxyTls: { timeout: CONNECT_TIMEOUT_MS },
+    requestTls: { timeout: CONNECT_TIMEOUT_MS },
     keepAliveTimeout: KEEP_ALIVE_TIMEOUT_MS,
     keepAliveMaxTimeout: KEEP_ALIVE_MAX_TIMEOUT_MS,
     headersTimeout: HEADERS_TIMEOUT_MS,
@@ -163,7 +171,9 @@ function ensureDispatchers() {
     dispatchers.direct = buildDispatcher("direct") || current;
   }
   initialized = true;
-  currentFingerprint = computeNetworkFingerprint();
+  const snap = readNetworkSnapshot(true);
+  currentFingerprint = snap.fingerprint;
+  currentOnHomeSubnet = snap.onHomeSubnet;
   return Boolean(dispatchers.direct);
 }
 
@@ -191,17 +201,25 @@ function rotateAllDispatchers(reason) {
   logMsg(`Reset all connection pools (${reason}, gen=${networkGeneration})`);
 }
 
-function computeNetworkFingerprint() {
+function readNetworkSnapshot(force = false) {
+  const now = Date.now();
+  if (!force && lastIfacesReadAt > 0 && now - lastIfacesReadAt < NETWORK_POLL_MS) {
+    return { fingerprint: currentFingerprint, onHomeSubnet: currentOnHomeSubnet, fresh: false };
+  }
   try {
     const ifaces = os.networkInterfaces();
     const ipv4 = [];
     const ipv6 = [];
+    let onHomeSubnet = false;
     for (const [name, addrs] of Object.entries(ifaces)) {
       for (const a of addrs || []) {
         if (!a || a.internal || typeof a.address !== "string") continue;
         if (a.family === "IPv4") {
           if (a.address.startsWith("169.254.")) continue;
           ipv4.push(`${name}:IPv4:${a.address}`);
+          if (ROUTER_PROXY_ENABLED && a.address.startsWith(ROUTER_SUBNET_PREFIX)) {
+            onHomeSubnet = true;
+          }
         } else if (a.family === "IPv6") {
           if (a.address.toLowerCase().startsWith("fe80:")) continue;
           ipv6.push(`${name}:IPv6:${a.address}`);
@@ -211,14 +229,18 @@ function computeNetworkFingerprint() {
     // Prefer IPv4 to avoid false resets from Windows temporary IPv6 privacy address rotation.
     const entries = ipv4.length > 0 ? ipv4 : ipv6;
     entries.sort();
-    return entries.join("|");
+    lastIfacesReadAt = now;
+    return { fingerprint: entries.join("|"), onHomeSubnet, fresh: true };
   } catch {
-    return "";
+    return { fingerprint: "", onHomeSubnet: false, fresh: false };
   }
 }
 
-function checkNetworkChange() {
-  const next = computeNetworkFingerprint();
+function checkNetworkChange(force = false) {
+  const snap = readNetworkSnapshot(force);
+  if (!snap.fresh) return false;
+  const next = snap.fingerprint;
+  currentOnHomeSubnet = snap.onHomeSubnet;
   if (!currentFingerprint && !next) return false;
   if (currentFingerprint && next !== currentFingerprint) {
     const prev = currentFingerprint;
@@ -228,6 +250,8 @@ function checkNetworkChange() {
     cachedMode = null;
     cachedAt = 0;
     routerFailStreak = 0;
+    proxyPenaltyUntil.local = 0;
+    proxyPenaltyUntil.router = 0;
     logMsg(`Network change detected (gen=${networkGeneration}): [${prev}] -> [${next || "offline"}]`);
     rotateAllDispatchers("network-change");
     return true;
@@ -236,21 +260,13 @@ function checkNetworkChange() {
   return false;
 }
 
-function isOnHomeSubnet() {
+function isOnHomeSubnet(force = false) {
   if (!ROUTER_PROXY_ENABLED) return false;
-  try {
-    const ifaces = os.networkInterfaces();
-    for (const addrs of Object.values(ifaces)) {
-      for (const a of addrs || []) {
-        if (a && a.family === "IPv4" && !a.internal && typeof a.address === "string") {
-          if (a.address.startsWith(ROUTER_SUBNET_PREFIX)) return true;
-        }
-      }
-    }
-  } catch {
-    return false;
+  if (force || lastIfacesReadAt === 0) {
+    const snap = readNetworkSnapshot(true);
+    currentOnHomeSubnet = snap.onHomeSubnet;
   }
-  return false;
+  return currentOnHomeSubnet;
 }
 
 function probeProxyPort(host, port, timeoutMs) {
@@ -272,7 +288,7 @@ function probeProxyPort(host, port, timeoutMs) {
 }
 
 async function resolveEgressMode(force = false) {
-  const networkChanged = checkNetworkChange();
+  const networkChanged = checkNetworkChange(force);
   const now = Date.now();
   if (!force && !networkChanged && cachedMode !== null && now - cachedAt < CACHE_TTL_MS) {
     return cachedMode;
@@ -281,12 +297,18 @@ async function resolveEgressMode(force = false) {
     return inFlightResolve;
   }
 
+  const seq = ++resolveSeq;
   const run = (async () => {
+    const checkNow = Date.now();
     let mode = "direct";
-    if (dispatchers.local && (await probeProxyPort(LOCAL_PROXY_HOST, LOCAL_PROXY_PORT, LOCAL_PROBE_TIMEOUT_MS))) {
+    if (
+      dispatchers.local &&
+      checkNow >= proxyPenaltyUntil.local &&
+      (await probeProxyPort(LOCAL_PROXY_HOST, LOCAL_PROXY_PORT, LOCAL_PROBE_TIMEOUT_MS))
+    ) {
       mode = "local";
       routerFailStreak = 0;
-    } else if (dispatchers.router && isOnHomeSubnet()) {
+    } else if (dispatchers.router && checkNow >= proxyPenaltyUntil.router && isOnHomeSubnet()) {
       const ok = await probeProxyPort(ROUTER_PROXY_HOST, ROUTER_PROXY_PORT, ROUTER_PROBE_TIMEOUT_MS);
       if (ok) {
         mode = "router";
@@ -302,9 +324,12 @@ async function resolveEgressMode(force = false) {
     } else {
       routerFailStreak = 0;
     }
-    cachedMode = mode;
-    cachedAt = Date.now();
-    return mode;
+    if (seq >= latestCommittedSeq) {
+      latestCommittedSeq = seq;
+      cachedMode = mode;
+      cachedAt = Date.now();
+    }
+    return cachedMode ?? mode;
   })();
 
   inFlightResolve = run;
@@ -361,7 +386,7 @@ function isRetryableNetworkError(err) {
   const lower = message.toLowerCase();
   return (
     message.includes(`${LOCAL_PROXY_HOST}:${LOCAL_PROXY_PORT}`) ||
-    message.includes(`${ROUTER_PROXY_HOST}:${ROUTER_PROXY_PORT}`) ||
+    (ROUTER_PROXY_ENABLED && message.includes(`${ROUTER_PROXY_HOST}:${ROUTER_PROXY_PORT}`)) ||
     lower.includes("fetch failed") ||
     lower.includes("socket hang up") ||
     lower.includes("other side closed") ||
@@ -427,7 +452,12 @@ if (initialized) {
 // Periodically watch for OS network interface changes so idle pools are reset before the next request arrives.
 const pollTimer = setInterval(() => {
   if (!initialized) ensureDispatchers();
-  if (initialized) checkNetworkChange();
+  if (initialized) {
+    checkNetworkChange(true);
+    if (lastMode === null && !inFlightResolve) {
+      void resolveEgressMode(true).then((mode) => applyDispatcher(mode)).catch(() => {});
+    }
+  }
 }, NETWORK_POLL_MS);
 if (typeof pollTimer.unref === "function") pollTimer.unref();
 
@@ -481,12 +511,15 @@ if (originalFetch) {
         // Rotate the failed mode's pool immediately to evict stale sockets/DNS.
         rotateDispatcher(failedMode, `retry-${attempt + 1}:${failedCode}`);
 
-        // Force re-probe; if the same proxy mode keeps failing on second retry, step down to fallback mode.
+        // Force re-probe; if the same proxy mode keeps failing on second retry, penalize it briefly and step down.
         let nextMode = await resolveEgressMode(true);
         if (nextMode === failedMode && failedMode !== "direct" && attempt >= 1) {
+          proxyPenaltyUntil[failedMode] = Date.now() + PROXY_PENALTY_MS;
           nextMode = await pickFallbackMode(failedMode);
+          latestCommittedSeq = ++resolveSeq;
           cachedMode = nextMode;
           cachedAt = Date.now();
+          logMsg(`Temporarily deprioritizing ${failedMode} for ${PROXY_PENALTY_MS}ms after repeated transport failures`);
         }
         mode = nextMode;
         dispatcher = getDispatcherForMode(mode);

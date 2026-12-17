@@ -38,6 +38,7 @@ export function upstreamModelId(model: string): string {
 export interface LlmApiOptions {
   token?: string;
   clientMetadata?: Record<string, string>;
+  prebufferedBody?: Uint8Array;
 }
 
 export function getLlmApiAuthMode(): "explicit" | "app-managed" {
@@ -114,22 +115,21 @@ export async function handleSelectedLlmApiRequest(req: Request): Promise<Respons
       }
     }
 
-    const buildAttemptRequest = () => (
-      bufferedBytes !== undefined
-        ? new Request(req.url, { method: req.method, headers: req.headers, body: bufferedBytes, signal: req.signal })
-        : req
-    );
-
     const dispatch = async (provider: Awaited<ReturnType<typeof loadAppManagedProvider>>) => {
       if (parsedCompatBody) {
-        return await handleNativeCompatibility(buildAttemptRequest(), parsedCompatBody, (native) =>
+        return await handleNativeCompatibility(req, parsedCompatBody, (native) =>
           handleLlmApiRequest(native, { token: provider.getToken(), clientMetadata: provider.headers }));
       }
-      return await handleLlmApiRequest(buildAttemptRequest(), { token: provider.getToken(), clientMetadata: provider.headers });
+      return await handleLlmApiRequest(req, {
+        token: provider.getToken(),
+        clientMetadata: provider.headers,
+        prebufferedBody: bufferedBytes,
+      });
     };
 
     const provider = await loadAppManagedProvider();
     let initialToken = "";
+    const initialFromCache = provider.fromCache !== false;
     let response: Response;
     try {
       initialToken = provider.getToken();
@@ -141,6 +141,7 @@ export async function handleSelectedLlmApiRequest(req: Request): Promise<Respons
     // After a network switch or token revocation, a cached token can be rejected with 401/403 before local expiry.
     const shouldTryRefresh =
       !req.signal.aborted &&
+      initialFromCache &&
       (response.status === 401 ||
         (response.status === 403 && Date.now() - lastForced403RefreshAt >= FORCED_403_REFRESH_COOLDOWN_MS));
     if (shouldTryRefresh) {
@@ -331,7 +332,7 @@ export async function handleLlmApiRequest(req: Request, options: LlmApiOptions =
       if (contentType !== "application/json") {
         return error(415, "unsupported_media_type", "LLMAPI inference requires application/json.");
       }
-      const bytes = await readLimitedBody(req, route.limit);
+      const bytes = options.prebufferedBody ?? (await readLimitedBody(req, route.limit));
       if (!bytes) return error(413, "body_too_large", "Request exceeds the LLMAPI route body limit.");
       const rawText = new TextDecoder().decode(bytes);
       const sanitizedText = sanitizeRawJsonSkillDescriptions(rawText);
@@ -373,7 +374,8 @@ export async function handleLlmApiRequest(req: Request, options: LlmApiOptions =
     if (fileLoggingEnabled()) {
       const e = err as { code?: unknown; cause?: { code?: unknown; message?: unknown }; message?: unknown } | undefined;
       const egressStatus = (globalThis as { __m365EgressStatus?: () => { mode?: string } }).__m365EgressStatus?.();
-      createLogger("llmapi").error("native_upstream_error", {
+      const log = createLogger("llmapi");
+      const payload = {
         request_id: requestId,
         route: route.path,
         aborted: req.signal.aborted,
@@ -381,7 +383,12 @@ export async function handleLlmApiRequest(req: Request, options: LlmApiOptions =
         cause_code: typeof e?.cause?.code === "string" ? e.cause.code : undefined,
         egress_mode: egressStatus?.mode,
         duration_ms: Date.now() - startedAt,
-      });
+      };
+      if (req.signal.aborted) {
+        log.info("native_request_cancelled", payload);
+      } else {
+        log.error("native_upstream_error", payload);
+      }
     }
     return req.signal.aborted
       ? error(499, "request_cancelled", "The client cancelled the LLMAPI request.")

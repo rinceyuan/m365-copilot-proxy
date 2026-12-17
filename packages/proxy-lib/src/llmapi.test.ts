@@ -117,6 +117,30 @@ describe("selected app-managed authorization", () => {
     expect(dispose2).toHaveBeenCalledOnce();
   });
 
+  it("does not trigger a redundant second refresh when a freshly acquired non-cached token receives 401", async () => {
+    const dispose = vi.fn();
+    const meta = { "X-ClientScenario": "Code", "X-ClientType": "Copilot", "X-ClientFeature": "LlmApiProxy", "X-Llm-Api-Version": "2026-09-22" };
+    vi.mocked(loadAppManagedProvider).mockResolvedValueOnce({
+      headers: meta,
+      getToken: () => "brand-new-token",
+      dispose,
+      fromCache: false,
+    });
+    const fetch = vi.fn().mockResolvedValueOnce(new Response('{"error":"denied"}', { status: 401 }));
+    vi.stubGlobal("fetch", fetch);
+
+    const res = await app().fetch(request("/messages", {
+      method: "POST",
+      headers: { "x-api-key": localKey },
+      body: '{"model":"claude-opus-5.5"}',
+    }, "/v1"));
+
+    expect(res.status).toBe(401);
+    expect(loadAppManagedProvider).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
   it("exposes detailed egress and auth status on /health?detail=1 while keeping /health minimal", async () => {
     const basic = await app().fetch(new Request("http://localhost/health"));
     expect(basic.status).toBe(200);

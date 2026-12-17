@@ -36,12 +36,12 @@ const DEFAULT_INSTRUCTIONS_DIR = typeof localCopilotmCfg.customInstructionsDir =
 const DISABLE_USER_INSTRUCTIONS = typeof localCopilotmCfg.disableUserInstructions === "boolean"
   ? localCopilotmCfg.disableUserInstructions
   : Boolean(DEFAULT_INSTRUCTIONS_DIR);
-const PATCH_MARKER = "/*__M365_RESUME_PATCH_V9__*/";
+const PATCH_MARKER = "/*__M365_RESUME_PATCH_V10__*/";
 const PATCH_HELPER =
   `${PATCH_MARKER}globalThis._m365ResumedSessions??=new Set;` +
   `globalThis._m365DefaultDisabledInstructions=(()=>{try{if(!process.env.COPILOTM_DISABLE_USER_INSTRUCTIONS)return new Set;let s=new Set(["user","user:copilot-instructions.md","user:AGENTS.md","user:CLAUDE.md","user:GEMINI.md"]),base=__path.join(process.env.COPILOT_HOME||__path.join(__rootRequire("os").homedir(),".copilot"),"instructions"),walk=dir=>{if(!__fs.existsSync(dir))return;for(let e of __fs.readdirSync(dir,{withFileTypes:!0})){let p=__path.join(dir,e.name);if(e.isDirectory())walk(p);else if(e.name.endsWith(".instructions.md")){let rel=__path.relative(base,p),fwd=rel.replace(/\\\\/g,"/"),bck=rel.replace(/\\//g,"\\\\");s.add("user:instructions/"+fwd);s.add("user:instructions\\\\"+bck);s.add("vscode-instructions/instructions/"+fwd);s.add("vscode-instructions/instructions\\\\"+bck)}}};walk(base);return s}catch{return new Set}})();` +
   `globalThis._m365MergeInstructionOpts=function(ins){if(!globalThis._m365DefaultDisabledInstructions?.size)return ins;let prev=ins?.disabledSources?[...ins.disabledSources]:[];return{...ins,disabledSources:[...new Set([...prev,...globalThis._m365DefaultDisabledInstructions])]}};` +
-  `globalThis._m365SanitizeSessionEvents=function(sid,settings,fallbackModel){try{if(!sid)return;globalThis._m365ResumedSessions.add(sid);if(!process.env.COPILOT_PROVIDER_BASE_URL&&!globalThis._m365ProviderOpts?.providerContextId)return;let baseDir=__path.join(settings?.configDir||process.env.COPILOT_HOME||__path.join(__rootRequire("os").homedir(),".copilot"),"session-state"),fp=__path.join(baseDir,sid,"events.jsonl");if(!__fs.existsSync(fp)&&__fs.existsSync(baseDir)){let m=__fs.readdirSync(baseDir).find(d=>d.startsWith(sid));if(m){globalThis._m365ResumedSessions.add(m);fp=__path.join(baseDir,m,"events.jsonl")}}if(!__fs.existsSync(fp))return;let raw=__fs.readFileSync(fp,"utf8"),isAnthropic=(process.env.COPILOT_PROVIDER_TYPE||"").toLowerCase()==="anthropic",validModels=isAnthropic?new Set(["claude-opus-5.5","claude-opus-5","claude-sonnet-5.5","claude-sonnet-5","claude-haiku-5.5"]):new Set(["gpt-5.6-sol","gpt-5.6-luna","gpt-6-luna","gpt-6-sol","gpt-61-sol"]),targetModel=fallbackModel&&validModels.has(fallbackModel)?fallbackModel:isAnthropic?"claude-opus-5.5":"gpt-61-sol",lines=raw.split(/\\r?\\n/),changed=!1,out=[];for(let line of lines){if(!line.trim())continue;try{let ev=JSON.parse(line),lc=!1;if(ev&&typeof ev.data=="object"&&ev.data!==null){for(let dk of["providerRouting","providerId","previousProviderId","autoTierIdCompat","autoTier","fusionTier"])if(dk in ev.data){delete ev.data[dk];lc=!0}if(ev.data.managedModelControls?.fusionSelected){ev.data.managedModelControls={...ev.data.managedModelControls,fusionSelected:!1};lc=!0}for(let k of["selectedModel","newModel","previousModel","currentModel"])if(typeof ev.data[k]=="string"&&!validModels.has(ev.data[k])){ev.data[k]=targetModel;lc=!0}}if(lc)changed=!0;out.push(lc?JSON.stringify(ev):line)}catch{out.push(line)}}if(changed)__fs.writeFileSync(fp,out.join("\\n")+"\\n","utf8")}catch{}};` +
+  `globalThis._m365SanitizeSessionEvents=function(sid,settings,fallbackModel){try{if(!sid)return;globalThis._m365ResumedSessions.add(sid);if(!process.env.COPILOT_PROVIDER_BASE_URL&&!globalThis._m365ProviderOpts?.providerContextId)return;let baseDir=__path.join(settings?.configDir||process.env.COPILOT_HOME||__path.join(__rootRequire("os").homedir(),".copilot"),"session-state"),fp=__path.join(baseDir,sid,"events.jsonl");if(!__fs.existsSync(fp)&&__fs.existsSync(baseDir)){let m=__fs.readdirSync(baseDir).find(d=>d.startsWith(sid));if(m){globalThis._m365ResumedSessions.add(m);fp=__path.join(baseDir,m,"events.jsonl")}}if(!__fs.existsSync(fp))return;let raw=__fs.readFileSync(fp,"utf8"),isAnthropic=(process.env.COPILOT_PROVIDER_TYPE||"").toLowerCase()==="anthropic",validModels=isAnthropic?new Set(["claude-opus-5.5","claude-opus-5","claude-sonnet-5.5","claude-sonnet-5","claude-haiku-5.5"]):new Set(["gpt-5.6-sol","gpt-5.6-luna","gpt-6-luna","gpt-6-sol","gpt-61-sol","gpt-6.2-sol"]),targetModel=fallbackModel&&validModels.has(fallbackModel)?fallbackModel:isAnthropic?"claude-opus-5.5":"gpt-61-sol",lines=raw.split(/\\r?\\n/),changed=!1,out=[];for(let line of lines){if(!line.trim())continue;try{let ev=JSON.parse(line),lc=!1;if(ev&&typeof ev.data=="object"&&ev.data!==null){for(let dk of["providerRouting","providerId","previousProviderId","autoTierIdCompat","autoTier","fusionTier"])if(dk in ev.data){delete ev.data[dk];lc=!0}if(ev.data.managedModelControls?.fusionSelected){ev.data.managedModelControls={...ev.data.managedModelControls,fusionSelected:!1};lc=!0}for(let k of["selectedModel","newModel","previousModel","currentModel"])if(typeof ev.data[k]=="string"&&!validModels.has(ev.data[k])){ev.data[k]=targetModel;lc=!0}}if(lc)changed=!0;out.push(lc?JSON.stringify(ev):line)}catch{out.push(line)}}if(changed)__fs.writeFileSync(fp,out.join("\\n")+"\\n","utf8")}catch{}};` +
   `globalThis._m365SanitizeResumeEvents=globalThis._m365SanitizeSessionEvents;` +
   `globalThis._m365MergeOpts=function(t){if(!t||typeof t!=="object")return t;let hasProv=!!(t.providerContextId||process.env.COPILOT_PROVIDER_BASE_URL||globalThis._m365ProviderOpts?.providerContextId);if(t.providerContextId){globalThis._m365ProviderOpts={providerContextId:t.providerContextId,model:t.model,inference:t.inference};if(process.env.COPILOTM_DEFAULT_MODEL)t={...t,modelIsFallback:!0}}else if(globalThis._m365ProviderOpts?.providerContextId){t={...t,providerContextId:globalThis._m365ProviderOpts.providerContextId,model:t.model??globalThis._m365ProviderOpts.model,modelIsFallback:!!process.env.COPILOTM_DEFAULT_MODEL,...t.inference?{}:globalThis._m365ProviderOpts.inference?{inference:globalThis._m365ProviderOpts.inference}:{}}}if(hasProv&&t.github?.capi?.autoTier!==void 0){let{autoTier:_at,...restCapi}=t.github.capi;t={...t,github:{...t.github,capi:Object.keys(restCapi).length?restCapi:void 0}}}if(t.instructions!==void 0)t={...t,instructions:globalThis._m365MergeInstructionOpts(t.instructions)};return t};`;
 
@@ -223,10 +223,30 @@ async function ensureProxyReady() {
 
 await ensureProxyReady();
 
+const VALUE_TAKING_FLAGS = new Set([
+  "-p", "--prompt", "-i", "--interactive", "-C", "--model", "--reasoning-effort",
+  "--config-dir", "--log-dir", "--log-level", "--resume", "--agent", "--mode",
+  "--context", "--auto-tier", "--fusion-tier", "--output-format", "--add-dir",
+  "--additional-mcp-config", "--stream", "--share",
+]);
+
+function firstPositionalArg() {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--") return args[i + 1];
+    if (arg.startsWith("-")) {
+      if (!arg.includes("=") && VALUE_TAKING_FLAGS.has(arg)) i++;
+      continue;
+    }
+    return arg;
+  }
+  return undefined;
+}
+
 const explicitModel = optionValue(["--model"]);
 const model = explicitModel ?? DEFAULT_MODEL;
 const anthropic = model.toLowerCase().startsWith("claude-");
-const isInstructionSubcommand = args.find((a) => !a.startsWith("-")) === "instruction";
+const isInstructionSubcommand = firstPositionalArg() === "instruction";
 const prefix = [];
 if (!isInstructionSubcommand) {
   if (explicitModel === undefined) prefix.push("--model", DEFAULT_MODEL);

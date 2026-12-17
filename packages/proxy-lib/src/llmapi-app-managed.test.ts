@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import {
+  _startSingleflightRefreshForTest,
   classifyWamFailure,
   collectWamCandidates,
   decodeAppManagedProvider,
@@ -200,5 +201,26 @@ describe("app-managed M365 provider", () => {
 
     invalidateAppManagedCache();
     expect(getAppManagedAuthStatus()).toMatchObject({ cached: false, expiresInSeconds: null });
+  });
+
+  it("gives each concurrent singleflight refresh caller an independent provider handle so disposing one does not zero another", async () => {
+    let calls = 0;
+    const refreshMock = vi.fn(async () => {
+      calls++;
+      await new Promise((r) => setTimeout(r, 15));
+      let t = token(3000);
+      return { headers, getToken: () => t, dispose: () => { t = ""; } };
+    });
+
+    const [p1, p2] = await Promise.all([
+      _startSingleflightRefreshForTest("ignored.db", settings, refreshMock as any),
+      _startSingleflightRefreshForTest("ignored.db", settings, refreshMock as any),
+    ]);
+    expect(calls).toBe(1);
+    p1.dispose();
+    expect(p1.getToken()).toBe("");
+    expect(p2.getToken()).toBe(token(3000));
+    expect(p2.fromCache).toBe(false);
+    p2.dispose();
   });
 });
