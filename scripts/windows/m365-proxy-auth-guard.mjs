@@ -24,7 +24,7 @@ export async function probeAuthorization({ keyFile, fetchImpl = fetch }) {
     const response = await fetchImpl("http://127.0.0.1:4141/v1/models", {
       headers: { "x-api-key": key },
       redirect: "error",
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(20000),
     });
     key = "";
     if (response.status === 401 || response.status === 403) return "client-rejected";

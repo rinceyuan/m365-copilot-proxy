@@ -290,26 +290,34 @@ $lastStatus = 'NoAccount'
 $lastErrCode = 0
 foreach ($c in @($candidates)) {
     if (-not $c) { continue }
-    $acct = Await ([Windows.Security.Authentication.Web.Core.WebAuthenticationCoreManager]::FindAccountAsync($provider, [string]$c.accountId)) ([Windows.Security.Credentials.WebAccount])
-    if (-not $acct) { continue }
-    $req = New-Object Windows.Security.Authentication.Web.Core.WebTokenRequest($provider, [string]$c.scope, [string]$c.clientId)
-    $setItem.Invoke($req.Properties, @('authority', [string]$c.authority)) | Out-Null
-    $setItem.Invoke($req.Properties, @('wam_compat', '2.0')) | Out-Null
-    $res = Await ([Windows.Security.Authentication.Web.Core.WebTokenRequestResult] ([Windows.Security.Authentication.Web.Core.WebAuthenticationCoreManager]::GetTokenSilentlyAsync($req, $acct))) ([Windows.Security.Authentication.Web.Core.WebTokenRequestResult])
-    if ($res.ResponseStatus -eq 'Success') {
-        $resp0 = $getItem.Invoke($res.ResponseData, @(0))
-        if ($resp0 -and $resp0.Token) {
-            [Console]::Out.Write($resp0.Token)
-            exit 0
+    try {
+        $acct = Await ([Windows.Security.Authentication.Web.Core.WebAuthenticationCoreManager]::FindAccountAsync($provider, [string]$c.accountId)) ([Windows.Security.Credentials.WebAccount])
+        if (-not $acct) { continue }
+        $req = New-Object Windows.Security.Authentication.Web.Core.WebTokenRequest($provider, [string]$c.scope, [string]$c.clientId)
+        $setItem.Invoke($req.Properties, @('authority', [string]$c.authority)) | Out-Null
+        $setItem.Invoke($req.Properties, @('wam_compat', '2.0')) | Out-Null
+        $res = Await ([Windows.Security.Authentication.Web.Core.WebAuthenticationCoreManager]::GetTokenSilentlyAsync($req, $acct)) ([Windows.Security.Authentication.Web.Core.WebTokenRequestResult])
+        if ($res.ResponseStatus -eq 'Success') {
+            $resp0 = $getItem.Invoke($res.ResponseData, @(0))
+            if ($resp0 -and $resp0.Token) {
+                [Console]::Out.Write($resp0.Token)
+                exit 0
+            }
+        } else {
+            $lastStatus = [string]$res.ResponseStatus
+            if ($res.ResponseError) { $lastErrCode = [int64]$res.ResponseError.ErrorCode }
         }
-    } else {
-        $lastStatus = [string]$res.ResponseStatus
-        if ($res.ResponseError) { $lastErrCode = [int64]$res.ResponseError.ErrorCode }
+    } catch {
+        $lastStatus = 'Exception'
+        continue
     }
 }
 [Console]::Error.Write("WAM_FAIL:" + $lastStatus + ":" + $lastErrCode)
 exit 1
 `;
+
+/** Exported for unit tests to prevent regressions in the inline WinRT PowerShell bridge. */
+export const _WAM_POWERSHELL_SCRIPT_FOR_TEST = WAM_POWERSHELL_SCRIPT;
 
 export function classifyWamFailure(error: unknown): AppManagedAuthError {
   if (error instanceof AppManagedAuthError) return error;
@@ -358,7 +366,7 @@ async function acquireWamToken(candidates: WamCandidate[]): Promise<string> {
   }
 }
 
-const PRE_REFRESH_WINDOW_MS = 5 * 60_000;
+const PRE_REFRESH_WINDOW_MS = 10 * 60_000;
 const EXPIRY_BUFFER_MS = 60_000;
 
 let inFlightRefresh: Promise<{ headers: Record<string, string>; token: string }> | undefined;
@@ -536,18 +544,26 @@ export async function loadAppManagedProvider(options: LoadAppManagedProviderOpti
   }
   try {
     const provider = await decodeAppManagedProvider(settings);
+    let expiresAtMs: number | undefined;
     try {
       const token = provider.getToken();
       const claims = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"));
       if (typeof claims?.exp === "number") {
-        cachedWamSession = {
-          headers: { ...provider.headers },
-          token,
-          expiresAtMs: claims.exp * 1000,
-          dbPath,
-        };
+        expiresAtMs = claims.exp * 1000;
       }
     } catch {}
+    if (expiresAtMs !== undefined && expiresAtMs - EXPIRY_BUFFER_MS <= now) {
+      provider.dispose();
+      return await startSingleflightRefresh(dbPath, settings);
+    }
+    if (expiresAtMs !== undefined) {
+      cachedWamSession = {
+        headers: { ...provider.headers },
+        token: provider.getToken(),
+        expiresAtMs,
+        dbPath,
+      };
+    }
     provider.fromCache = true;
     return provider;
   } catch (error) {

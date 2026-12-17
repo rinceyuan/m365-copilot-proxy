@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import {
   _startSingleflightRefreshForTest,
+  _WAM_POWERSHELL_SCRIPT_FOR_TEST,
   classifyWamFailure,
   collectWamCandidates,
   decodeAppManagedProvider,
@@ -222,5 +223,14 @@ describe("app-managed M365 provider", () => {
     expect(p2.getToken()).toBe(token(3000));
     expect(p2.fromCache).toBe(false);
     p2.dispose();
+  });
+
+  it("passes the raw IAsyncOperation from GetTokenSilentlyAsync to Await without casting it to WebTokenRequestResult", () => {
+    expect(_WAM_POWERSHELL_SCRIPT_FOR_TEST).toContain(
+      "Await ([Windows.Security.Authentication.Web.Core.WebAuthenticationCoreManager]::GetTokenSilentlyAsync($req, $acct)) ([Windows.Security.Authentication.Web.Core.WebTokenRequestResult])",
+    );
+    expect(_WAM_POWERSHELL_SCRIPT_FOR_TEST).not.toContain(
+      "[Windows.Security.Authentication.Web.Core.WebTokenRequestResult] ([Windows.Security.Authentication.Web.Core.WebAuthenticationCoreManager]::GetTokenSilentlyAsync",
+    );
   });
 });
