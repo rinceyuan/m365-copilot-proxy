@@ -2,7 +2,7 @@
 
 Use Microsoft 365 Copilot as an LLM backend for OpenAI-compatible coding agents like [pi](https://pi.dev/) and [OpenClaw](https://docs.openclaw.ai/). Wraps M365 Copilot's WebSocket/SignalR API in an OpenAI-compatible interface with tool calling support.
 
-> **About this fork.** [`rinceyuan/m365-copilot-proxy`](https://github.com/rinceyuan/m365-copilot-proxy) tracks [`cramt/m365-copilot-proxy`](https://github.com/cramt/m365-copilot-proxy) and adds a Windows setup for the native M365 LLMAPI backend: app-managed authorization, logon/auth-guard scheduled tasks, automatic proxy/direct egress, a `copilotm` wrapper for GitHub Copilot CLI, Codex and VS Code BYOK helpers, and a reusable agent skill. See [Windows Native LLMAPI Setup](#7-windows-native-llmapi-setup-app-managed-auth-copilotm-codex--vs-code-byok), [`scripts/windows/`](scripts/windows/README.md) and [`skill/`](skill/README.md).
+> **About this fork.** [`rinceyuan/m365-copilot-proxy`](https://github.com/rinceyuan/m365-copilot-proxy) tracks [`cramt/m365-copilot-proxy`](https://github.com/cramt/m365-copilot-proxy) and adds a Windows setup for the native M365 LLMAPI backend: app-managed authorization, logon/auth-guard scheduled tasks, automatic proxy/direct egress, a native GitHub Copilot CLI BYOK provider, Codex and VS Code BYOK helpers, and a reusable agent skill. See [Windows Native LLMAPI Setup](#7-windows-native-llmapi-setup-app-managed-auth-copilot-cli-codex--vs-code-byok), [`scripts/windows/`](scripts/windows/README.md) and [`skill/`](skill/README.md).
 
 > **Want the gory protocol details?** See [docs/m365-copilot-api.md](docs/m365-copilot-api.md) — a full write-up of M365 Copilot's undocumented WebSocket API: auth, SignalR frames, tones/models, throttling, the "Disengaged" filter, and the Copilot Studio agent trick that makes tool calling work.
 
@@ -75,8 +75,8 @@ Each agent session reuses the same M365 conversation (same `sessionId` + `conver
 @m365-copilot/core          — Shared: auth, WebSocket client, native LLMAPI relay, tool formatting, proxy server, agent management, session
 ├── @m365-copilot/proxy     — Standalone HTTP proxy binary
 ├── @m365-copilot/openclaw-plugin  — OpenClaw config generator + setup CLI + skill
-├── scripts/windows/        — Windows native LLMAPI launchers, dynamic proxy/direct auto-egress, scheduled tasks, and copilotm wrapper
-└── skill/m365-copilot-proxy/ — Agent skill + helper scripts for Windows native LLMAPI, copilotm, Codex Desktop, and VS Code BYOK
+├── scripts/windows/        — Windows native LLMAPI launchers, dynamic proxy/direct auto-egress, and scheduled tasks
+└── skill/m365-copilot-proxy/ — Agent skill + helper scripts for Windows native LLMAPI, Copilot CLI, Codex Desktop, and VS Code BYOK
 ```
 
 ## Setup
@@ -351,7 +351,7 @@ The service runs as a hardened `DynamicUser` unit. Auth state (`msal-cache.json`
 via headless login using `secretsFile` + the bundled Chromium. To run the package directly
 without NixOS: `nix run github:cramt/m365-copilot-proxy -- 4141`.
 
-### 7. Windows Native LLMAPI Setup (App-Managed Auth, `copilotm`, Codex & VS Code BYOK)
+### 7. Windows Native LLMAPI Setup (App-Managed Auth, Copilot CLI, Codex & VS Code BYOK)
 
 On Windows, the proxy can run directly against M365's native LLMAPI (`https://loki.delve.office.com/api/v1/llmapi`) using **app-managed authorization** (`M365_BACKEND=llmapi`, `M365_LLMAPI_AUTH=app-managed`) without Playwright login or `secrets.json`:
 
@@ -385,7 +385,7 @@ Other OAuth clients (for example Azure CLI) are rejected by this resource with `
 - **Windows launchers & background tasks ([`scripts/windows/`](scripts/windows/README.md))**:
   - `m365-proxy.cmd` & `m365-proxy-autostart.vbs`: Logon scheduled task (`M365 Native Proxy 4141`) running headless on `127.0.0.1:4141`.
   - `m365-proxy-auth-guard.mjs` & `install-auth-guard.ps1`: Scheduled task (`M365 Proxy Authorization Guard`) that checks `/v1/models` every 5 minutes and opens the M365 Copilot desktop app (with a 1-hour cooldown) when `m365_authorization_expired` is detected.
-  - `copilotm.ps1` / `copilotm.cmd` / `copilotm.mjs`: GitHub Copilot CLI wrapper that leaves `copilot` untouched, defaults to `--model claude-opus-5.5 --reasoning-effort high`, and routes `claude-*` models to native Anthropic `/v1/messages` and GPT models to OpenAI `/v1/responses`.
+- **GitHub Copilot CLI (native BYOK)**: `skill/m365-copilot-proxy/templates/copilot-providers.json` adds an `M365` `anthropic` provider to `~/.copilot/providers.json` (Claude 5.5 models via native `/v1/messages`, 1M context, effort picker in `/model`). `copilot-profile.ps1` is a PowerShell `copilot` function that passes `--model $env:COPILOT_MODEL` and `--reasoning-effort high` to new sessions, because enterprise-managed `auto` model policy otherwise replaces the startup model. See [windows-setup.md §7](skill/m365-copilot-proxy/references/windows-setup.md#7-copilot-cli-native-byok-provider).
 - **Agent skill & client helpers ([`skill/`](skill/README.md))**:
   - [`skill/m365-copilot-proxy/SKILL.md`](skill/m365-copilot-proxy/SKILL.md): Complete agent skill for installing, verifying, and troubleshooting the Windows setup.
   - `skill/m365-copilot-proxy/scripts/build-codex-catalog.mjs`: Builds the Codex Desktop model catalog from live `/v1/models`.

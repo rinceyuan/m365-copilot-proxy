@@ -1,6 +1,6 @@
 # Agent Skill: `m365-copilot-proxy`
 
-This directory contains the reusable agent skill (`skill/m365-copilot-proxy/`) for installing, maintaining, and troubleshooting the `m365-copilot-proxy` native LLMAPI (`loki.delve.office.com/api/v1/llmapi`) backend on Windows, along with client integrations for GitHub Copilot CLI (`copilotm`), OpenAI Codex CLI/Desktop, and VS Code Copilot Chat (BYOK Custom Endpoint).
+This directory contains the reusable agent skill (`skill/m365-copilot-proxy/`) for installing, maintaining, and troubleshooting the `m365-copilot-proxy` native LLMAPI (`loki.delve.office.com/api/v1/llmapi`) backend on Windows, along with client integrations for GitHub Copilot CLI (native `providers.json` BYOK), OpenAI Codex CLI/Desktop, and VS Code Copilot Chat (BYOK Custom Endpoint).
 
 ## Directory Layout
 
@@ -15,7 +15,7 @@ This directory contains the reusable agent skill (`skill/m365-copilot-proxy/`) f
   - `merge-vscode-models.mjs` & `merge-vscode-models.test.mjs` — Merges the `M365` Custom Endpoint provider into VS Code's `chatLanguageModels.json`.
   - `install-auth-guard.ps1` & `m365-proxy-auth-guard.test.mjs` — Installs and tests the scheduled authorization guard task.
 - `m365-copilot-proxy/templates/`
-  - Windows launcher and runtime templates (`m365-proxy.cmd`, `m365-proxy-auto-egress.cjs`, `m365-proxy-autostart.vbs`, `m365-proxy-auth-guard.mjs`, `m365-proxy-auth-guard.vbs`, `copilotm.cmd`, `copilotm.ps1`, `copilotm.mjs`).
+  - Windows launcher and runtime templates (`m365-proxy.cmd`, `m365-proxy-auto-egress.cjs`, `m365-proxy-autostart.vbs`, `m365-proxy-auth-guard.mjs`, `m365-proxy-auth-guard.vbs`) and Copilot CLI templates (`copilot-providers.json`, `copilot-profile.ps1`).
 
 ## Installation
 

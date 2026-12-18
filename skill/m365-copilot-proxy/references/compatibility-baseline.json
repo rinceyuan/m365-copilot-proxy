@@ -35,12 +35,14 @@
     "advertised_context": "1M Claude, 1.05M GPT (metadata, not capacity-tested)"
   },
   "clients": {
-    "copilotm": {
-      "default_model": "claude-opus-5.5",
-      "default_reasoning_effort": "high",
-      "claude_route": "anthropic -> /v1/messages",
-      "other_route": "openai responses -> /v1/responses",
-      "entry_points": ["copilotm.ps1 (PowerShell)", "copilotm.cmd (cmd)", "copilotm.mjs (routing)"]
+    "copilot_cli": {
+      "version": "1.0.128",
+      "config": "~/.copilot/providers.json (provider M365, type anthropic)",
+      "models": ["M365/claude-opus-5.5", "M365/claude-sonnet-5.5", "M365/claude-haiku-5.5"],
+      "default_model": "M365/claude-opus-5.5 (COPILOT_MODEL + profile wrapper --model)",
+      "default_reasoning_effort": "high (profile wrapper --reasoning-effort)",
+      "route": "anthropic -> /v1/messages",
+      "replaces": "copilotm wrapper (retired)"
     },
     "codex": {
       "model": "claude-opus-5.5",

@@ -7,11 +7,5 @@
     "routerSubnetPrefix": "",
     "routerNoProxy": "localhost,127.0.0.1,::1,.microsoftonline.com,.microsoft.com,.cloud.microsoft,.msauth.net,.msftauth.net,.msidentity.com"
   },
-  "copilotm": {
-    "defaultModel": "claude-opus-5.5",
-    "defaultEffort": "high",
-    "customInstructionsDir": "",
-    "disableUserInstructions": false
-  },
   "sanitizers": []
 }

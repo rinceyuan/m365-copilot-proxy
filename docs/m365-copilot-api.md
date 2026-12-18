@@ -209,7 +209,7 @@ not observed live generation.
 The actual installed Copilot CLI executed successful `view` and `powershell`
 calls and, with its documented autopilot mode, a successful `task_complete`.
 Codex executed a PowerShell read through the native Responses adapter.
-The scoped `copilotm` default is Opus 5.5 with high effort, not max. Resuming an
+The scoped `copilotm` default (since retired) was Opus 5.5 with high effort, not max. Resuming an
 existing session recorded `reasoningEffort: high` and returned the exact marker.
 Existing approval, sandbox and shared-home settings were not changed.
 

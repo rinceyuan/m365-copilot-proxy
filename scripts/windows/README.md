@@ -12,7 +12,7 @@ This directory contains the Windows launcher, background autostart, authorizatio
 | `m365-proxy-auth-guard.mjs` | `m365-proxy-auth-guard.mjs` | Periodic health & authorization monitor. Probes `/v1/models` and opens the installed M365 Copilot desktop app (`m365-code.lnk`) with a 1-hour cooldown when `503 m365_authorization_expired` is detected. |
 | `m365-proxy-auth-guard.vbs` | `m365-proxy-auth-guard.vbs` | Windowless WScript wrapper used by the `M365 Proxy Authorization Guard` scheduled task. |
 | `install-auth-guard.ps1` | *(Installer script)* | Installs the authorization guard scripts and registers the `M365 Proxy Authorization Guard` scheduled task. |
-| `copilotm.cmd` / `copilotm.ps1` / `copilotm.mjs` | `copilotm.*` | CLI wrapper for `copilot.exe` that routes `claude-*` models to the native Anthropic Messages endpoint (`http://127.0.0.1:4141`) and GPT models to the OpenAI Responses endpoint (`http://127.0.0.1:4141/v1`). |
+
 
 ## Dynamic Proxy / Direct Auto-Egress (`m365-proxy-auto-egress.cjs`)
 

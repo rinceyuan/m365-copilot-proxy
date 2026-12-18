@@ -47,7 +47,8 @@ Sequential installed acceptance also passed native Messages, Chat/Responses,
 SSE completion, a real native tool-result round trip and all five effort values
 (n=1 per case). Copilot CLI executed `view`, `powershell` and, in autopilot mode,
 `task_complete`; Codex executed a real PowerShell read through Responses.
-The scoped `copilotm` launcher now defaults to Opus 5.5 with high effort;
+The scoped `copilotm` launcher (since retired for the native `providers.json`
+provider) defaulted to Opus 5.5 with high effort;
 resuming an existing session recorded `reasoningEffort: high` and succeeded.
 The simple native tool sample did not return thinking or a signature. Signed
 thinking preservation is covered by unit fixtures, not observed live generation.

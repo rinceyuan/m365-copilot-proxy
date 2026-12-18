@@ -2,7 +2,7 @@
 
 VS Code 1.144+ chat can use the native proxy through the **Custom Endpoint**
 provider (`vendor: "customendpoint"`), which selects the API type per model.
-Unlike `copilotm`, Claude and GPT models live in one picker and can be switched
+Unlike a Copilot CLI provider (one protocol each), Claude and GPT models live in one picker and can be switched
 inside the same chat: Claude uses native Anthropic Messages, GPT uses Responses.
 
 ## Configure

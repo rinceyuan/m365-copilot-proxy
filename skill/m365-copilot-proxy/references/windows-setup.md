@@ -3,7 +3,7 @@
 ## 1. Inventory
 
 ```powershell
-Get-Command git, node, codex, copilot, m365-proxy, copilotm -All -ErrorAction SilentlyContinue
+Get-Command git, node, codex, copilot, m365-proxy -All -ErrorAction SilentlyContinue
 Get-NetTCPConnection -LocalPort 4141 -State Listen -ErrorAction SilentlyContinue
 Get-ScheduledTask -TaskName 'M365 Native Proxy 4141' -ErrorAction SilentlyContinue
 copilot help providers
@@ -43,7 +43,7 @@ Expand-Archive -LiteralPath $zip -DestinationPath $install
 ```
 
 Node 24 is required (`node:sqlite`). A different Node version or location must be
-updated in every template (`m365-proxy.cmd`, `copilotm.cmd`, `copilotm.ps1`).
+updated in `m365-proxy.cmd` and the `apiKeyCommand` in `~\.copilot\providers.json`.
 On managed networks use the approved registry; never disable TLS verification.
 
 ## 3. Source, build and tests
@@ -192,34 +192,56 @@ The registered task was also observed firing without a manual start at
 next run 10:08:41, repetition `PT5M`, logon delay `PT45S`, and original proxy PID
 4004 unchanged. This verifies unattended scheduling, not automatic token renewal.
 
-## 7. copilotm (Copilot CLI)
+## 7. Copilot CLI (native BYOK provider)
+
+`copilot` talks to the proxy through its native custom-provider catalog
+(`~\.copilot\providers.json`); no wrapper launcher or CLI patch is needed. One
+`anthropic` provider named `M365` serves the Claude models over native Messages
+(thinking, effort, signatures and prompt caching preserved). A provider has one
+protocol, so do not add GPT IDs to it.
 
 ```powershell
-foreach ($f in 'copilotm.cmd', 'copilotm.ps1', 'copilotm.mjs') {
-    Copy-Item "$skill\templates\$f" "$bin\$f"
+$providers = Join-Path $env:USERPROFILE '.copilot\providers.json'
+$keyCommand = "`"$nodeDir\node.exe`" `"$repo\packages\proxy\bin\llmapi-key.mjs`""
+$tpl = Get-Content -Raw "$skill\templates\copilot-providers.json" | ConvertFrom-Json
+$tpl.providers[0].apiKeyCommand = $keyCommand
+if (Test-Path $providers) {
+    Copy-Item $providers "$providers.bak"
+    $cur = Get-Content -Raw $providers | ConvertFrom-Json
+    $cur.providers = @($cur.providers | Where-Object name -ne 'M365') + $tpl.providers
+    $cur.models = @($cur.models | Where-Object provider -ne 'M365') + $tpl.models
+    $tpl = $cur
 }
+$tpl | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8 $providers
 ```
 
-`copilotm.mjs` checks `/health`, clears inherited `COPILOT_MODEL`, provider model
-IDs, API keys, bearer tokens and headers in the child environment only, sets
-`COPILOT_PROVIDER_API_KEY_COMMAND` to the key helper, and launches `copilot.exe`:
+Models appear in `/model` as `M365/claude-opus-5.5` etc., with the effort picker
+(left/right arrows). The per-model `systemMessage` asks Claude to put the full
+answer in the `task_complete` summary, because autopilot may collapse prose.
 
-- `claude-*` → `COPILOT_PROVIDER_TYPE=anthropic`, base `http://127.0.0.1:4141`
-  (native Messages; thinking, effort and signatures preserved).
-- Any other model → `openai`, base `http://127.0.0.1:4141/v1`,
-  `COPILOT_PROVIDER_WIRE_API=responses`.
-- Adds `--model claude-opus-5.5` and `--reasoning-effort high` only when absent.
-- Ignores Ctrl+C itself (copilot handles it) and forwards the exit code.
+### Default model and effort
 
-PowerShell resolves `copilotm.ps1` before `.cmd` (needs `RemoteSigned` or looser);
-cmd uses `copilotm.cmd`. Usage:
+Enterprise policy (`{"model":"auto"}` in managed settings) replaces the startup
+model in interactive mode unless `--model` is passed explicitly; `COPILOT_MODEL`
+alone is not enough, and there is no environment variable for effort. Install
+the wrapper function into the PowerShell profile:
 
 ```powershell
-copilotm                                   # Opus 5.5 / high
-copilotm --model gpt-61-sol                # GPT-6.1 Sol / high
-copilotm --model claude-sonnet-5.5 --reasoning-effort medium
-copilotm --resume <id> --model gpt-61-sol  # continue a session on GPT
-copilotm --resume <id>                     # back to Opus 5.5
+[Environment]::SetEnvironmentVariable('COPILOT_MODEL', 'M365/claude-opus-5.5', 'User')
+New-Item -ItemType Directory -Force (Split-Path $PROFILE.CurrentUserAllHosts) | Out-Null
+Add-Content $PROFILE.CurrentUserAllHosts (Get-Content -Raw "$skill\templates\copilot-profile.ps1")
+copilot config footer.showModelEffort on   # always show the effort next to the model
+```
+
+`copilot-profile.ps1` adds `--model $env:COPILOT_MODEL`, `--reasoning-effort high`
+and `--max-autopilot-continues 20` to new sessions when absent; it skips
+`--resume`, subcommands and `--version`/`--help`. Restart terminals (and VS
+Code) after changing `COPILOT_MODEL`. Usage:
+
+```powershell
+copilot                                          # M365/claude-opus-5.5, high
+copilot --model M365/claude-sonnet-5.5 --reasoning-effort medium
+copilot --resume <id>                            # keeps the session's model
 ```
 
 Do not change existing permissions or add `--allow-all*` flags.
